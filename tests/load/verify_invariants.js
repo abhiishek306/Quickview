@@ -20,6 +20,7 @@ const mongoose = require('mongoose');
 
 const showId = process.env.LOAD_TEST_SHOW_ID;
 const summaryPath = process.env.LOAD_TEST_SUMMARY_PATH;
+const apiBaseUrl = process.env.LOAD_TEST_API_URL || 'http://api:3000';
 
 const printRow = (label, value, result = '') => {
   console.log(`| ${label.padEnd(27)} | ${String(value).padEnd(14)} | ${result.padEnd(8)} |`);
@@ -31,6 +32,30 @@ const median = (values) => {
   return sorted.length % 2
     ? sorted[middle]
     : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+
+const verifyAnonymousWritesRejected = async () => {
+  const headers = { 'content-type': 'application/json' };
+  const [bookingResponse, showResponse] = await Promise.all([
+    fetch(`${apiBaseUrl}/api/booking/create`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    }),
+    fetch(`${apiBaseUrl}/api/show/add`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    }),
+  ]);
+
+  const rejected = bookingResponse.status === 401 && showResponse.status === 401;
+  if (!rejected) {
+    console.error(
+      `Unauthenticated writes returned booking=${bookingResponse.status}, show=${showResponse.status}; expected 401 for both.`,
+    );
+  }
+  return rejected;
 };
 
 const verifyTransactionRollback = async (showId) => {
@@ -416,6 +441,7 @@ const run = async () => {
   try {
     await initializeRedis();
     if (!getRedisClient()) throw new Error('Redis is required for the refund-outbox transaction checks.');
+    const anonymousWritesRejected = await verifyAnonymousWritesRejected();
     const scenario = process.env.LOAD_TEST_SCENARIO || 'normal_booking_traffic';
     if (scenario === 'payment_expiry_race') {
       const deadline = Date.now() + 30000;
@@ -489,6 +515,7 @@ const run = async () => {
       ['EXPIRED', 'EXPIRED_CONFLICT'].includes(booking.status)
     ));
     const checks = [
+      ['Anonymous booking and show writes rejected', anonymousWritesRejected],
       ['DB booking count matches successful responses', bookingCountMatchesSuccesses],
       ['No duplicate seat assignments in run', duplicateBookings === 0],
       ['Confirmed seat ownership matches show state', confirmedSeatOwnershipMatches],

@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { getRedisClient } from './redis.js';
 
-export const DEFAULT_HOLD_TTL_MS = 5 * 60 * 1000;
+export const CHECKOUT_SESSION_TTL_SECONDS = 30 * 60;
+export const DEFAULT_HOLD_TTL_MS = (CHECKOUT_SESSION_TTL_SECONDS + 60) * 1000;
 
 const scriptSources = new Map();
 const loadScript = (name) => {

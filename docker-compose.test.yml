@@ -62,6 +62,8 @@ services:
       TMDB_API_KEY: test-load-token
       STRIPE_SECRET_KEY: sk_test_load
       STRIPE_WEBHOOK_SECRET: whsec_load
+      CLERK_PUBLISHABLE_KEY: pk_test_ZXhhbXBsZS5jb20k
+      CLERK_SECRET_KEY: sk_test_placeholder
       CLIENT_URL: http://localhost:5173
       INNGEST_DEV: ${INNGEST_DEV:-http://inngest:8288}
       RATE_LIMIT_MAX: "120"

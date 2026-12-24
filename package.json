@@ -9,6 +9,7 @@
     "benchmark:database": "npm --prefix server run benchmark:database",
     "benchmark:scale": "node server/scripts/scaling.mjs",
     "test:inngest-expiry": "node server/scripts/inngestExpiry.mjs",
-    "test:redis-interruption": "node server/scripts/redisInterruption.mjs"
+    "test:redis-interruption": "node server/scripts/redisInterruption.mjs",
+    "test:security": "npm --prefix server run test:security"
   }
 }

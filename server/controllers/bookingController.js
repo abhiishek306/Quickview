@@ -5,7 +5,13 @@ import Stripe from 'stripe';
 import { env, loadTestInngestEnabled, loadTestModeEnabled } from '../configs/env.js';
 import { inngest } from '../inngest/index.js';
 import { logger } from '../services/logger.js';
-import { acquireSeatLocks, DEFAULT_HOLD_TTL_MS, getSeatLocks, releaseSeatLocks } from '../services/seatLocks.js';
+import {
+    acquireSeatLocks,
+    CHECKOUT_SESSION_TTL_SECONDS,
+    DEFAULT_HOLD_TTL_MS,
+    getSeatLocks,
+    releaseSeatLocks,
+} from '../services/seatLocks.js';
 import { confirmPaidBooking } from '../services/bookingConfirmation.js';
 import { toMinorUnits } from '../services/money.js';
 import { emitSeatEvent } from '../socket/socket.js';
@@ -27,10 +33,6 @@ const getAuthUserId = (req) => {
 
     if (req.auth?.userId) {
         return req.auth.userId;
-    }
-
-    if (process.env.NODE_ENV === 'development') {
-        return process.env.DEV_BOOKING_USER_ID || 'dev-user';
     }
 
     return null;
@@ -223,7 +225,7 @@ export const createBooking = async (req, res) => {
                     fencingToken: reservation.fencingToken,
                 },
             },
-            expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+            expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_SESSION_TTL_SECONDS,
         }, {
             idempotencyKey: `checkout_${booking._id}_${reservation.fencingToken}`,
         });

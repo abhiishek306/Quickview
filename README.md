@@ -102,6 +102,8 @@ Server sanity check:
 npm --prefix server run check
 ```
 
+Run focused authorization, show-input, and seat-hold regression tests with `npm run test:security`.
+
 Run the high-contention reservation test from the repository root with `npm run test:contention`. Docker Compose provisions Redis, a single-node MongoDB replica set, the test API, and k6. It verifies database seat/payment invariants, transaction rollback, open-transaction process recovery, and five worker-kill trials against a durable Stripe-idempotency test stub. Refund recovery waits for the worker lease to expire naturally and reports its median and range. It also sends a locally generated, Stripe-SDK-signed payment webhook through the real endpoint. These are local simulations, not live Stripe refunds or Stripe CLI deliveries. Test volumes are isolated per run and previous result files are preserved. The auth and payment-confirmation bypass is enabled only when `NODE_ENV=test` and `ENABLE_LOAD_TEST_MODE=true`.
 
 ### Load and performance test matrix

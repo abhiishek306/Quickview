@@ -2,7 +2,7 @@
 import { Inngest } from "inngest";
 import User from "../models/User.js";
 import Booking from "../models/Booking.js";
-import { releaseSeatLocks } from "../services/seatLocks.js";
+import { DEFAULT_HOLD_TTL_MS, releaseSeatLocks } from "../services/seatLocks.js";
 import { emitSeatEvent } from "../socket/socket.js";
 import { loadTestInngestEnabled } from "../configs/env.js";
 import { processRefundBatch } from "../services/refundWorker.js";
@@ -54,7 +54,7 @@ const expireSeatHold = inngest.createFunction(
         const { bookingId, showId, seatIds, userId, fencingToken } = event.data;
         const ttlMs = loadTestInngestEnabled && Number.isSafeInteger(event.data.ttlMs)
             ? event.data.ttlMs
-            : 5 * 60 * 1000;
+            : DEFAULT_HOLD_TTL_MS;
         const sleepSeconds = Math.ceil(ttlMs / 1000);
         await step.sleep('wait-for-hold-expiry', `${sleepSeconds}s`);
 

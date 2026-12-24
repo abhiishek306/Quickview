@@ -14,6 +14,7 @@
     "test:load": "node scripts/contention.mjs",
     "test:performance": "node scripts/performance.mjs",
     "benchmark:database": "node scripts/databaseBenchmark.mjs",
+    "test:security": "node --test tests/security.test.js",
     "ci:verify": "npm run check && npm run smoke"
   },
   "keywords": [],

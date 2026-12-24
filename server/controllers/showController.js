@@ -4,6 +4,54 @@ import Show from '../models/Show.js';
 import { env } from '../configs/env.js';
 import { invalidateCacheByPrefix } from '../middleware/cache.js';
 
+const getScheduledShowTimes = (showsInput) => {
+    if (!Array.isArray(showsInput) || showsInput.length === 0) {
+        return null;
+    }
+
+    const scheduledTimes = [];
+    const seenTimes = new Set();
+    const now = Date.now();
+
+    for (const show of showsInput) {
+        if (
+            !show
+            || typeof show.date !== 'string'
+            || !/^\d{4}-\d{2}-\d{2}$/.test(show.date)
+            || !Array.isArray(show.time)
+            || show.time.length === 0
+        ) {
+            return null;
+        }
+
+        const [year, month, day] = show.date.split('-').map(Number);
+        for (const time of show.time) {
+            if (typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+                return null;
+            }
+
+            const [hour, minute] = time.split(':').map(Number);
+            const showDateTime = new Date(year, month - 1, day, hour, minute);
+            if (
+                showDateTime.getFullYear() !== year
+                || showDateTime.getMonth() !== month - 1
+                || showDateTime.getDate() !== day
+                || showDateTime.getHours() !== hour
+                || showDateTime.getMinutes() !== minute
+                || showDateTime.getTime() <= now
+                || seenTimes.has(showDateTime.getTime())
+            ) {
+                return null;
+            }
+
+            seenTimes.add(showDateTime.getTime());
+            scheduledTimes.push(showDateTime);
+        }
+    }
+
+    return scheduledTimes;
+};
+
 const getTrailerUrl = async (movieId) => {
     try {
         const { data } = await axios.get(`https://api.themoviedb.org/3/movie/${movieId}/videos`, {
@@ -39,21 +87,41 @@ export const getNowPlayingMovies=async(req,res)=>{
 //Api to add shows to database
 export const addShow=async(req,res)=>{
     try{
-        const {movieId,showsInput,showPrice}=req.body;
-        let movie=await Movie.findById(movieId);
+        const {movieId,showsInput,showPrice}=req.body || {};
+        const normalizedMovieId = String(movieId);
+        const priceInMinorUnits = typeof showPrice === 'number'
+            ? Math.round((showPrice + Number.EPSILON) * 100)
+            : NaN;
+        const showDateTimes = getScheduledShowTimes(showsInput);
+        if (
+            !/^\d+$/.test(normalizedMovieId)
+            || !Number.isSafeInteger(Number(normalizedMovieId))
+            || Number(normalizedMovieId) <= 0
+            || !Number.isSafeInteger(priceInMinorUnits)
+            || priceInMinorUnits < 50
+            || priceInMinorUnits > 99_999_999
+            || !showDateTimes
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'A valid movie, future show schedule, and price between $0.50 and $999,999.99 are required.',
+            });
+        }
+
+        let movie=await Movie.findById(normalizedMovieId);
         if(!movie){
             //fetch movie details from TMDB
-            const movieDetailsResponse = await axios.get(`https://api.themoviedb.org/3/movie/${movieId}`,{
+            const movieDetailsResponse = await axios.get(`https://api.themoviedb.org/3/movie/${normalizedMovieId}`,{
                 headers:{Authorization:`Bearer ${env.TMDB_API_KEY}`}
             });
-            const movieCreditsResponse = await axios.get(`https://api.themoviedb.org/3/movie/${movieId}/credits`, {
+            const movieCreditsResponse = await axios.get(`https://api.themoviedb.org/3/movie/${normalizedMovieId}/credits`, {
                 headers:{Authorization:`Bearer ${env.TMDB_API_KEY}`}
             }).catch(() => ({ data: { cast: [] } }));
 
             const movieApiData=movieDetailsResponse.data;
             const movieCreditsData=movieCreditsResponse.data;
             const movieDetails={
-                _id:movieId,
+                _id:normalizedMovieId,
                 title:movieApiData.title,
                 overview:movieApiData.overview,
                 poster_path:movieApiData.poster_path,
@@ -70,19 +138,12 @@ export const addShow=async(req,res)=>{
 
             movie=await Movie.create(movieDetails);
         }
-        const showstoCreate=[];
-        showsInput.forEach(show=>{
-            const showDate=show.date;
-            show.time.forEach(time=>{
-                const dateTimeString=`${showDate}T${time}`;
-                showstoCreate.push({
-                    movie:movieId,
-                    showDateTime:new Date(dateTimeString),
-                    showPrice:showPrice,
-                    occupiedSeats:{}
-                })
-            })
-        });
+        const showstoCreate = showDateTimes.map((showDateTime) => ({
+            movie: normalizedMovieId,
+            showDateTime,
+            showPrice,
+            occupiedSeats: {},
+        }));
         if(showstoCreate.length>0){
             await Show.insertMany(showstoCreate);
     }
