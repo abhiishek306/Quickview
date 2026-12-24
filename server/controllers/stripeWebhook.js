@@ -1,7 +1,9 @@
 import Stripe from 'stripe';
-import { env } from '../configs/env.js';
+import { env, loadTestModeEnabled } from '../configs/env.js';
 import { logger } from '../services/logger.js';
 import { confirmPaidBooking } from '../services/bookingConfirmation.js';
+import { recordBookingRefund } from '../services/ledger.js';
+import RefundOutbox from '../models/RefundOutbox.js';
 
 const getPaymentIntentId = (paymentIntent) => {
     if (typeof paymentIntent === 'string') {
@@ -35,6 +37,7 @@ const processPaidMetadata = async (metadata, paymentIntentId) => {
 };
 
 export const stripeWebhooks = async (request, response) => {
+    const startedAt = process.hrtime.bigint();
     const stripe = new Stripe(env.STRIPE_SECRET_KEY);
     let event;
 
@@ -66,10 +69,55 @@ export const stripeWebhooks = async (request, response) => {
                 await processPaidMetadata(paymentIntent.metadata, paymentIntent.id);
                 break;
             }
+            case 'refund.updated': {
+                const refund = event.data.object;
+                if (refund.status === 'succeeded' && refund.metadata?.bookingId) {
+                    await recordBookingRefund({
+                        bookingId: refund.metadata.bookingId,
+                        refundId: refund.id,
+                        amountMinorUnits: refund.amount,
+                        intentIdempotencyKey: refund.metadata.fencingToken
+                            ? `refund_expired_${refund.metadata.bookingId}_${refund.metadata.fencingToken}`
+                            : undefined,
+                    });
+                } else if (
+                    (refund.status === 'failed' || refund.status === 'canceled')
+                    && refund.metadata?.bookingId
+                    && refund.metadata?.fencingToken
+                ) {
+                    await RefundOutbox.updateOne(
+                        {
+                            $or: [
+                                { stripeRefundId: refund.id },
+                                { idempotencyKey: `refund_expired_${refund.metadata.bookingId}_${refund.metadata.fencingToken}` },
+                            ],
+                        },
+                        {
+                            $set: {
+                                state: 'failed',
+                                stripeRefundId: refund.id,
+                                leaseUntil: null,
+                                leaseToken: null,
+                                lastError: `Stripe refund status: ${refund.status}`,
+                            },
+                        },
+                    );
+                    logger.error({
+                        bookingId: refund.metadata.bookingId,
+                        refundId: refund.id,
+                        refundStatus: refund.status,
+                    }, 'Stripe refund failed; manual intervention required');
+                }
+                break;
+            }
             default:
                 logger.info({ eventType: event.type }, 'Unhandled Stripe event type');
         }
 
+        const webhookLatencyMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+        if (loadTestModeEnabled) {
+            return response.json({ received: true, timings: { webhookProcessingLatencyMs: webhookLatencyMs } });
+        }
         return response.json({ received: true });
     } catch (error) {
         logger.error({ error, eventId: event.id }, 'Stripe webhook processing failed');

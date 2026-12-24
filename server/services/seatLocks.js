@@ -74,11 +74,11 @@ export const getSeatLocks = async (showId) => {
   }
 
   const keys = [];
-  for await (const key of redis.scanIterator({
+  for await (const batch of redis.scanIterator({
     MATCH: `hold:{${showId}}:*`,
     COUNT: 100,
   })) {
-    keys.push(key);
+    keys.push(...batch);
   }
 
   if (keys.length === 0) {

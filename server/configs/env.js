@@ -33,6 +33,15 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => value === 'true'),
+  ENABLE_LOAD_TEST_INNGEST: z
+    .string()
+    .optional()
+    .transform((value) => value === 'true'),
+  LOAD_TEST_HOLD_TTL_MS: z.coerce.number().int().positive().default(2000),
+  ENABLE_REFUND_WORKER: z
+    .string()
+    .optional()
+    .transform((value) => value !== 'false'),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);
@@ -45,6 +54,7 @@ if (!parsedEnv.success) {
 
 export const env = parsedEnv.data;
 export const loadTestModeEnabled = env.NODE_ENV === 'test' && env.ENABLE_LOAD_TEST_MODE;
+export const loadTestInngestEnabled = loadTestModeEnabled && env.ENABLE_LOAD_TEST_INNGEST;
 
 export const getAllowedOrigins = () => {
   if (env.CORS_ORIGINS) {

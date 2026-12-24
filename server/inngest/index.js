@@ -4,6 +4,8 @@ import User from "../models/User.js";
 import Booking from "../models/Booking.js";
 import { releaseSeatLocks } from "../services/seatLocks.js";
 import { emitSeatEvent } from "../socket/socket.js";
+import { loadTestInngestEnabled } from "../configs/env.js";
+import { processRefundBatch } from "../services/refundWorker.js";
 export const inngest = new Inngest({ id: "movie-ticket-booking" });
 // Define your Inngest functions here
 const synUserCreation=inngest.createFunction(
@@ -50,7 +52,11 @@ const expireSeatHold = inngest.createFunction(
     { event: 'booking/hold.created' },
     async ({ event, step }) => {
         const { bookingId, showId, seatIds, userId, fencingToken } = event.data;
-        await step.sleep('wait-for-hold-expiry', '5m');
+        const ttlMs = loadTestInngestEnabled && Number.isSafeInteger(event.data.ttlMs)
+            ? event.data.ttlMs
+            : 5 * 60 * 1000;
+        const sleepSeconds = Math.ceil(ttlMs / 1000);
+        await step.sleep('wait-for-hold-expiry', `${sleepSeconds}s`);
 
         const booking = await Booking.findById(bookingId);
         if (!booking || booking.isPaid || booking.status === 'CONFIRMED') {
@@ -79,4 +85,10 @@ const expireSeatHold = inngest.createFunction(
     },
 );
 
-export const functions = [synUserCreation,synUserDeletion,synUserUpdation,expireSeatHold];
+const processRefundOutbox = inngest.createFunction(
+    { id: 'process-refund-outbox' },
+    { cron: '* * * * *' },
+    async () => processRefundBatch(),
+);
+
+export const functions = [synUserCreation,synUserDeletion,synUserUpdation,expireSeatHold,processRefundOutbox];

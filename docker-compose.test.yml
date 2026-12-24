@@ -26,14 +26,35 @@ services:
     volumes:
       - redis-test-data:/data
 
+  seed:
+    build:
+      context: .
+      dockerfile: server/Dockerfile.test
+    command: ["node", "scripts/seedContention.mjs"]
+    environment:
+      NODE_ENV: test
+      LOAD_TEST_SHOW_ID: "66f000000000000000000001"
+      MONGODB_URI: mongodb://mongo:27017/quickview?replicaSet=rs0
+      TMDB_API_KEY: test-load-token
+      STRIPE_SECRET_KEY: sk_test_load
+      STRIPE_WEBHOOK_SECRET: whsec_load
+    depends_on:
+      mongo:
+        condition: service_healthy
+
   api:
     build:
       context: .
       dockerfile: server/Dockerfile.test
-    command: ["sh", "-c", "node scripts/seedContention.mjs && node bootstrap.js"]
+    command: ["node", "bootstrap.js"]
+    cpus: 1.0
+    mem_limit: 1g
     environment:
       NODE_ENV: test
       ENABLE_LOAD_TEST_MODE: "true"
+      ENABLE_LOAD_TEST_INNGEST: ${ENABLE_LOAD_TEST_INNGEST:-false}
+      ENABLE_REFUND_WORKER: "false"
+      LOAD_TEST_HOLD_TTL_MS: ${LOAD_TEST_HOLD_TTL_MS:-2000}
       LOAD_TEST_SHOW_ID: "66f000000000000000000001"
       PORT: "3000"
       MONGODB_URI: mongodb://mongo:27017/quickview?replicaSet=rs0
@@ -42,6 +63,7 @@ services:
       STRIPE_SECRET_KEY: sk_test_load
       STRIPE_WEBHOOK_SECRET: whsec_load
       CLIENT_URL: http://localhost:5173
+      INNGEST_DEV: ${INNGEST_DEV:-http://inngest:8288}
       RATE_LIMIT_MAX: "120"
       RATE_LIMIT_WINDOW_MS: "60000"
     depends_on:
@@ -49,6 +71,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      seed:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 3s
@@ -60,15 +84,38 @@ services:
     image: grafana/k6:latest
     command: ["run", "/scripts/seat_contention.js"]
     environment:
-      K6_BASE_URL: http://api:3000
-      K6_LOAD_TEST_SHOW_ID: "66f000000000000000000001"
-      K6_SUMMARY_PATH: /results/k6-summary.json
+      LOAD_TEST_BASE_URL: ${K6_BASE_URL:-http://api:3000}
+      LOAD_TEST_SHOW_ID: "66f000000000000000000001"
+      LOAD_TEST_RUN_ID: ${K6_RUN_ID:-default}
+      LOAD_TEST_RUN_INDEX: ${K6_RUN_INDEX:-0}
+      LOAD_TEST_DURATION: ${K6_DURATION:-60s}
+      LOAD_TEST_HOLD_TTL_MS: ${LOAD_TEST_HOLD_TTL_MS:-2000}
+      LOAD_TEST_USER_PREFIX: load-${K6_RUN_ID:-default}
+      LOAD_TEST_SCENARIO: ${K6_SCENARIO:-normal_booking_traffic}
+      LOAD_TEST_SUMMARY_PATH: /results/${K6_RUN_ID:-default}-k6-summary.json
     volumes:
       - ./tests/load:/scripts:ro
       - ./tests/load/.results:/results
     depends_on:
       api:
         condition: service_healthy
+
+  load-balancer:
+    image: nginx:alpine
+    profiles: ["scaling"]
+    command: ["sh", "/start-nginx.sh"]
+    volumes:
+      - ./tests/load/start_nginx.sh:/start-nginx.sh:ro
+    environment:
+      API_REPLICA_COUNT: ${API_REPLICA_COUNT:-1}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
 
   verifier:
     profiles: ["verify"]
@@ -79,15 +126,31 @@ services:
     environment:
       NODE_ENV: test
       LOAD_TEST_SHOW_ID: "66f000000000000000000001"
-      LOAD_TEST_SUMMARY_PATH: /results/k6-summary.json
+      LOAD_TEST_SCENARIO: ${K6_SCENARIO:-normal_booking_traffic}
+      LOAD_TEST_USER_PREFIX: load-${K6_RUN_ID:-default}
+      LOAD_TEST_RUN_RECOVERY: ${LOAD_TEST_RUN_RECOVERY:-false}
+      LOAD_TEST_SUMMARY_PATH: /results/${K6_RUN_ID:-default}-k6-summary.json
       MONGODB_URI: mongodb://mongo:27017/quickview?replicaSet=rs0
       TMDB_API_KEY: test-load-token
       STRIPE_SECRET_KEY: sk_test_load
       STRIPE_WEBHOOK_SECRET: whsec_load
+      REDIS_URL: redis://redis:6379
+      REDIS_TEST_USER_PREFIX: ${REDIS_TEST_USER_PREFIX:-}
+      REDIS_TEST_TRIALS: ${REDIS_TEST_TRIALS:-0}
     volumes:
       - ./tests/load/.results:/results:ro
     depends_on:
       mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  inngest:
+    image: inngest/inngest:latest
+    profiles: ["inngest-test"]
+    command: ["inngest", "dev", "--no-discovery", "-u", "http://api:3000/api/inngest"]
+    depends_on:
+      api:
         condition: service_healthy
 
 volumes:

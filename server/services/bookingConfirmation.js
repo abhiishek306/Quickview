@@ -1,12 +1,13 @@
 import mongoose from 'mongoose';
-import Stripe from 'stripe';
 import Booking from '../models/Booking.js';
 import Show from '../models/Show.js';
-import { env } from '../configs/env.js';
+import RefundOutbox from '../models/RefundOutbox.js';
 import { releaseSeatLocks, verifySeatLocks } from './seatLocks.js';
 import { emitSeatEvent, emitSeatUpdate } from '../socket/socket.js';
 import { invalidateCacheByPrefix } from '../middleware/cache.js';
 import { logger } from './logger.js';
+import { recordBookingPayment } from './ledger.js';
+import { toMinorUnits } from './money.js';
 
 class SeatCommitConflict extends Error {}
 
@@ -17,18 +18,8 @@ const sameSeats = (left, right) => {
     && sortedLeft.every((seat, index) => seat === sortedRight[index]);
 };
 
-const refundPayment = async ({ bookingId, fencingToken, paymentIntentId }) => {
-  if (!paymentIntentId) {
-    return;
-  }
-
-  const stripe = new Stripe(env.STRIPE_SECRET_KEY);
-  await stripe.refunds.create({ payment_intent: paymentIntentId }, {
-    idempotencyKey: `refund_expired_${bookingId}_${fencingToken}`,
-  });
-};
-
 const publishConfirmedBooking = async ({ showId, seatIds, userId, fencingToken }) => {
+  const startedAt = process.hrtime.bigint();
   const releasedSeatIds = await releaseSeatLocks({ showId, seatIds, userId, fencingToken });
   emitSeatEvent({
     showId,
@@ -43,24 +34,63 @@ const publishConfirmedBooking = async ({ showId, seatIds, userId, fencingToken }
     emitSeatEvent({ showId, event: 'seats:released', payload: { seatIds: releasedSeatIds } });
   }
   await invalidateCacheByPrefix(['booking:seats']);
+  return Number(process.hrtime.bigint() - startedAt) / 1e6;
 };
 
 const markExpiredConflict = async ({ bookingId, fencingToken, paymentIntentId, refundOnConflict }) => {
-  const booking = await Booking.findById(bookingId);
-  if (!booking) {
-    return { status: 'not_found' };
-  }
-  const bookingFencingToken = booking.fencingToken || String(fencingToken);
-  const fencingTokenFilter = booking.fencingToken
-    ? { fencingToken: booking.fencingToken }
-    : { fencingToken: { $exists: false } };
+  const session = await mongoose.startSession();
+  let bookingFencingToken = String(fencingToken);
+  let booking;
+  try {
+    await session.withTransaction(async () => {
+      booking = await Booking.findById(bookingId).session(session);
+      if (!booking || (booking.status === 'CONFIRMED' && booking.isPaid)) {
+        return;
+      }
 
-  await Booking.updateOne(
-    { _id: bookingId, status: { $ne: 'CONFIRMED' }, ...fencingTokenFilter },
-    { $set: { status: 'EXPIRED_CONFLICT', isPaid: false, paymentLink: '' } },
-  );
+      bookingFencingToken = booking.fencingToken || String(fencingToken);
+      const fencingTokenFilter = booking.fencingToken
+        ? { fencingToken: booking.fencingToken }
+        : { fencingToken: { $exists: false } };
+      const update = await Booking.updateOne(
+        { _id: bookingId, status: { $ne: 'CONFIRMED' }, ...fencingTokenFilter },
+        { $set: { status: 'EXPIRED_CONFLICT', isPaid: false, paymentLink: '' } },
+        { session },
+      );
+      if (update.matchedCount !== 1) {
+        return;
+      }
+
+      if (paymentIntentId) {
+        await recordBookingPayment({ booking, paymentIntentId, session });
+      }
+      if (refundOnConflict && paymentIntentId) {
+        const idempotencyKey = `refund_expired_${bookingId}_${bookingFencingToken}`;
+        await RefundOutbox.updateOne(
+          { idempotencyKey },
+          {
+            $setOnInsert: {
+              bookingId: booking._id,
+              idempotencyKey,
+              paymentIntentId,
+              fencingToken: bookingFencingToken,
+              amountMinorUnits: toMinorUnits(booking.amount),
+              state: 'pending',
+              nextAttemptAt: new Date(),
+            },
+          },
+          { upsert: true, session },
+        );
+      }
+    });
+  } finally {
+    await session.endSession();
+  }
 
   const currentBooking = await Booking.findById(bookingId);
+  if (!currentBooking) {
+    return { status: 'not_found' };
+  }
   if (currentBooking?.status === 'CONFIRMED') {
     return { status: 'confirmed', booking: currentBooking };
   }
@@ -75,10 +105,6 @@ const markExpiredConflict = async ({ bookingId, fencingToken, paymentIntentId, r
     emitSeatEvent({ showId: booking.show, event: 'seats:released', payload: { seatIds: releasedSeatIds } });
   }
 
-  if (refundOnConflict) {
-    await refundPayment({ bookingId, fencingToken: bookingFencingToken, paymentIntentId });
-  }
-
   return { status: 'expired_conflict' };
 };
 
@@ -91,6 +117,9 @@ export const confirmPaidBooking = async ({
   paymentIntentId,
   refundOnConflict = true,
 }) => {
+  const functionStartedAt = process.hrtime.bigint();
+  let databaseTransactionLatencyMs = 0;
+  let seatSyncLatencyMs = 0;
   const booking = await Booking.findById(bookingId);
   if (!booking) {
     return { status: 'not_found' };
@@ -113,8 +142,27 @@ export const confirmPaidBooking = async ({
   }
 
   if (booking.status === 'CONFIRMED' && booking.isPaid) {
-    await publishConfirmedBooking({ showId, seatIds, userId, fencingToken });
-    return { status: 'confirmed', booking };
+    const session = await mongoose.startSession();
+    const transactionStartedAt = process.hrtime.bigint();
+    try {
+      await session.withTransaction(async () => {
+        const currentBooking = await Booking.findById(bookingId).session(session);
+        if (currentBooking?.status === 'CONFIRMED' && currentBooking.isPaid) {
+          await recordBookingPayment({ booking: currentBooking, paymentIntentId, session });
+        }
+      });
+    } finally {
+      await session.endSession();
+    }
+    databaseTransactionLatencyMs = Number(process.hrtime.bigint() - transactionStartedAt) / 1e6;
+    seatSyncLatencyMs = await publishConfirmedBooking({ showId, seatIds, userId, fencingToken });
+    return {
+      status: 'confirmed',
+      booking,
+      databaseTransactionLatencyMs,
+      seatSyncLatencyMs,
+      checkoutLatencyMs: Number(process.hrtime.bigint() - functionStartedAt) / 1e6,
+    };
   }
 
   const holdCheck = await verifySeatLocks({ showId, seatIds, userId, fencingToken });
@@ -125,12 +173,14 @@ export const confirmPaidBooking = async ({
 
   const session = await mongoose.startSession();
   let alreadyConfirmed = false;
+  const transactionStartedAt = process.hrtime.bigint();
   try {
     await session.withTransaction(async () => {
       alreadyConfirmed = false;
       const currentBooking = await Booking.findById(bookingId).session(session);
       if (currentBooking?.status === 'CONFIRMED' && currentBooking.isPaid) {
         alreadyConfirmed = true;
+        await recordBookingPayment({ booking: currentBooking, paymentIntentId, session });
         return;
       }
 
@@ -160,12 +210,20 @@ export const confirmPaidBooking = async ({
 
       const bookingUpdate = await Booking.updateOne(
         { _id: bookingId, status: 'PENDING', fencingToken: String(fencingToken) },
-        { $set: { status: 'CONFIRMED', isPaid: true, paymentLink: '' } },
+        { $set: {
+          status: 'CONFIRMED',
+          isPaid: true,
+          paymentLink: '',
+          ...(paymentIntentId ? { paymentIntentId } : {}),
+        } },
         { session },
       );
       if (bookingUpdate.matchedCount !== 1) {
         throw new SeatCommitConflict('Booking is no longer pending.');
       }
+
+      const paidBooking = await Booking.findById(bookingId).session(session);
+      await recordBookingPayment({ booking: paidBooking, paymentIntentId, session });
     });
   } catch (error) {
     if (error instanceof SeatCommitConflict) {
@@ -182,13 +240,26 @@ export const confirmPaidBooking = async ({
   } finally {
     await session.endSession();
   }
+  databaseTransactionLatencyMs = Number(process.hrtime.bigint() - transactionStartedAt) / 1e6;
 
   if (alreadyConfirmed) {
-    await publishConfirmedBooking({ showId, seatIds, userId, fencingToken });
-    return { status: 'confirmed', booking: await Booking.findById(bookingId) };
+    seatSyncLatencyMs = await publishConfirmedBooking({ showId, seatIds, userId, fencingToken });
+    return {
+      status: 'confirmed',
+      booking: await Booking.findById(bookingId),
+      databaseTransactionLatencyMs,
+      seatSyncLatencyMs,
+      checkoutLatencyMs: Number(process.hrtime.bigint() - functionStartedAt) / 1e6,
+    };
   }
 
-  await publishConfirmedBooking({ showId, seatIds, userId, fencingToken });
+  seatSyncLatencyMs = await publishConfirmedBooking({ showId, seatIds, userId, fencingToken });
 
-  return { status: 'confirmed', booking: await Booking.findById(bookingId) };
+  return {
+    status: 'confirmed',
+    booking: await Booking.findById(bookingId),
+    databaseTransactionLatencyMs,
+    seatSyncLatencyMs,
+    checkoutLatencyMs: Number(process.hrtime.bigint() - functionStartedAt) / 1e6,
+  };
 };

@@ -102,7 +102,37 @@ Server sanity check:
 npm --prefix server run check
 ```
 
-Run the high-contention reservation test from the repository root with `npm run test:contention`. Docker Compose provisions Redis, a single-node MongoDB replica set, the test API, and k6; the runner verifies MongoDB invariants and removes the test volumes afterward. The auth and payment-confirmation bypass is enabled only when `NODE_ENV=test` and `ENABLE_LOAD_TEST_MODE=true`.
+Run the high-contention reservation test from the repository root with `npm run test:contention`. Docker Compose provisions Redis, a single-node MongoDB replica set, the test API, and k6. It verifies database seat/payment invariants, transaction rollback, open-transaction process recovery, and five worker-kill trials against a durable Stripe-idempotency test stub. Refund recovery waits for the worker lease to expire naturally and reports its median and range. It also sends a locally generated, Stripe-SDK-signed payment webhook through the real endpoint. These are local simulations, not live Stripe refunds or Stripe CLI deliveries. Test volumes are isolated per run and previous result files are preserved. The auth and payment-confirmation bypass is enabled only when `NODE_ENV=test` and `ENABLE_LOAD_TEST_MODE=true`.
+
+### Load and performance test matrix
+
+Run `npm run test:performance` to repeat one isolated workload at least five times. Choose `normal_booking_traffic` (default), `large_seat_map`, `duplicate_webhooks`, or `payment_expiry_race` with `K6_SCENARIO`; `K6_DURATION` changes the normal-traffic run length. The large-seat scenario requires exactly 10,000 distinct database bookings. The expiry-race scenario uses the local Inngest development server, a 2-second hold TTL, and randomized confirmation delays, then checks terminal booking states and released locks. Each run is checked against MongoDB state, and JSON summaries are retained in `tests/load/.results/`.
+
+Additional benchmarks:
+
+- `npm run benchmark:scale` tests booking traffic behind nginx with 1, 2, and 4 API instances, five runs per setting, and a 1 CPU / 1 GiB memory limit per API instance.
+- `npm run benchmark:database` compares indexed and unindexed query/transaction latency over five repeats.
+- `npm run test:redis-interruption` performs five Redis stop/restart checkout trials and verifies database state.
+- `npm run test:inngest-expiry` runs the real Inngest development server with a 2-second hold TTL and verifies expiration and seat-lock release.
+
+The suite reports p50, p95, and p99 for these metrics separately:
+
+- Successful checkout latency
+- Rejected checkout latency
+- Redis lock acquisition latency
+- Database transaction latency
+- Webhook processing latency
+- Seat synchronization latency
+
+The k6 response callback treats expected 409 conflicts as non-failures. Oversells, confirmed-seat ownership, payment journal counts, and booking states are checked from MongoDB after each run; they are not inferred from k6 counters. Duplicate load-test webhooks use `POST /api/booking/load-test/webhook`, available only in test load mode. The local signed-webhook check exercises signature verification but is not a Stripe CLI delivery or a live Stripe account test.
+
+### Booking accounting
+
+Paid bookings and successful refunds write balanced double-entry transactions in MongoDB transactions. When a paid booking conflicts with a seat reservation, the booking state change, payment journal entry, and durable refund intent are committed atomically. A leased worker processes intents with a stable Stripe idempotency key; a crash after Stripe accepts a refund safely retries the same key. Refund journal posting and outbox completion are atomic. Pending Stripe refunds remain tracked as submitted; failed refunds are retained for investigation. Amounts are integer USD cents and journal writes are idempotent. Administrators can read account totals at `GET /api/admin/ledger/balances`.
+
+Seat identifiers support one- or two-letter rows and 1-5 digit seat numbers, enabling large maps such as `A10000`.
+
+MongoDB owns its write-ahead logging, checkpointing, recovery, and write batching; this application does not maintain a second WAL or implement application-level group commit. API rate limiting provides overload rejection rather than an unbounded in-memory write queue.
 
 ## Important notes
 

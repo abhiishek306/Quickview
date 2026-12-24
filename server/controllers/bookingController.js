@@ -2,11 +2,12 @@ import mongoose from 'mongoose';
 import Show from '../models/Show.js';
 import Booking from '../models/Booking.js';
 import Stripe from 'stripe';
-import { env, loadTestModeEnabled } from '../configs/env.js';
+import { env, loadTestInngestEnabled, loadTestModeEnabled } from '../configs/env.js';
 import { inngest } from '../inngest/index.js';
 import { logger } from '../services/logger.js';
 import { acquireSeatLocks, DEFAULT_HOLD_TTL_MS, getSeatLocks, releaseSeatLocks } from '../services/seatLocks.js';
 import { confirmPaidBooking } from '../services/bookingConfirmation.js';
+import { toMinorUnits } from '../services/money.js';
 import { emitSeatEvent } from '../socket/socket.js';
 
 const getAuthUserId = (req) => {
@@ -44,6 +45,10 @@ const emitReleasedSeats = (showId, seatIds) => {
 export const createBooking = async (req, res) => {
     let reservation;
     let booking;
+    const checkoutStartedAt = process.hrtime.bigint();
+    let redisLockLatencyMs = 0;
+    let databaseTransactionLatencyMs = 0;
+    let seatSyncLatencyMs = 0;
 
     try {
         const userId = getAuthUserId(req);
@@ -58,7 +63,7 @@ export const createBooking = async (req, res) => {
             || !Array.isArray(selectedSeats)
             || selectedSeats.length === 0
             || selectedSeats.length > maxSeats
-            || selectedSeats.some((seat) => typeof seat !== 'string' || !/^[A-Z]\d{1,2}$/.test(seat))
+            || selectedSeats.some((seat) => typeof seat !== 'string' || !/^[A-Z]{1,2}\d{1,5}$/.test(seat))
             || new Set(selectedSeats).size !== selectedSeats.length
         ) {
             return res.status(400).json({ success: false, message: 'A valid showId and unique seat IDs are required.' });
@@ -82,12 +87,17 @@ export const createBooking = async (req, res) => {
         }
 
         try {
-            reservation = await acquireSeatLocks({
-                showId,
-                seatIds: selectedSeats,
-                userId,
-                ttlMs: DEFAULT_HOLD_TTL_MS,
-            });
+            const redisStartedAt = process.hrtime.bigint();
+            try {
+                reservation = await acquireSeatLocks({
+                    showId,
+                    seatIds: selectedSeats,
+                    userId,
+                    ttlMs: loadTestInngestEnabled ? env.LOAD_TEST_HOLD_TTL_MS : DEFAULT_HOLD_TTL_MS,
+                });
+            } finally {
+                redisLockLatencyMs = Number(process.hrtime.bigint() - redisStartedAt) / 1e6;
+            }
         } catch (error) {
             logger.error({ error, showId }, 'Seat reservation service unavailable');
             return res.status(503).json({ success: false, message: 'Seat reservation is temporarily unavailable.' });
@@ -98,26 +108,59 @@ export const createBooking = async (req, res) => {
                 success: false,
                 message: 'Some selected seats are currently held. Please choose different seats.',
                 conflictingSeatIds: reservation.conflictingSeatIds,
+                timings: {
+                    redisLockLatencyMs,
+                    checkoutLatencyMs: Number(process.hrtime.bigint() - checkoutStartedAt) / 1e6,
+                },
             });
         }
 
-        booking = await Booking.create({
-            user: userId,
-            show: showId,
-            amount: showData.showPrice * selectedSeats.length,
-            bookedSeats: selectedSeats,
-            status: 'PENDING',
-            fencingToken: reservation.fencingToken,
-            holdExpiresAt: new Date(reservation.expiresAt),
-        });
+        const latestShow = await Show.findById(showId).select('occupiedSeats').lean();
+        if (!latestShow) {
+            await releaseSeatLocks({ showId, seatIds: selectedSeats, userId, fencingToken: reservation.fencingToken });
+            return res.status(404).json({ success: false, message: 'Show not found' });
+        }
 
+        const newlyBooked = selectedSeats.filter((seat) => latestShow.occupiedSeats?.[seat]);
+        if (newlyBooked.length > 0) {
+            const releasedSeatIds = await releaseSeatLocks({
+                showId,
+                seatIds: selectedSeats,
+                userId,
+                fencingToken: reservation.fencingToken,
+            });
+            emitReleasedSeats(showId, releasedSeatIds);
+            return res.status(409).json({
+                success: false,
+                message: 'Some selected seats have already been booked. Please choose different seats.',
+                conflictingSeatIds: newlyBooked,
+            });
+        }
+
+        const databaseStartedAt = process.hrtime.bigint();
+        try {
+            booking = await Booking.create({
+                user: userId,
+                show: showId,
+                amount: showData.showPrice * selectedSeats.length,
+                bookedSeats: selectedSeats,
+                status: 'PENDING',
+                fencingToken: reservation.fencingToken,
+                holdExpiresAt: new Date(reservation.expiresAt),
+            });
+        } finally {
+            databaseTransactionLatencyMs = Number(process.hrtime.bigint() - databaseStartedAt) / 1e6;
+        }
+
+        const seatSyncStartedAt = process.hrtime.bigint();
         emitSeatEvent({
             showId,
             event: 'seats:locked',
             payload: { seatIds: selectedSeats, userId, expiresAt: reservation.expiresAt },
         });
+        seatSyncLatencyMs = Number(process.hrtime.bigint() - seatSyncStartedAt) / 1e6;
 
-        if (!loadTestModeEnabled) {
+        if (!loadTestModeEnabled || loadTestInngestEnabled) {
             try {
                 await inngest.send({
                     name: 'booking/hold.created',
@@ -127,7 +170,7 @@ export const createBooking = async (req, res) => {
                         seatIds: selectedSeats,
                         userId,
                         fencingToken: reservation.fencingToken,
-                        ttlMs: DEFAULT_HOLD_TTL_MS,
+                        ttlMs: loadTestInngestEnabled ? env.LOAD_TEST_HOLD_TTL_MS : DEFAULT_HOLD_TTL_MS,
                     },
                 });
             } catch (error) {
@@ -141,6 +184,12 @@ export const createBooking = async (req, res) => {
                 success: true,
                 bookingId: booking._id.toString(),
                 holdExpiresAt: reservation.expiresAt,
+                timings: {
+                    redisLockLatencyMs,
+                    databaseTransactionLatencyMs,
+                    seatSyncLatencyMs,
+                    checkoutLatencyMs: Number(process.hrtime.bigint() - checkoutStartedAt) / 1e6,
+                },
             });
         }
 
@@ -153,7 +202,7 @@ export const createBooking = async (req, res) => {
                 price_data: {
                     currency: 'usd',
                     product_data: { name: showData.movie.title },
-                    unit_amount: Math.floor(booking.amount) * 100,
+                    unit_amount: toMinorUnits(booking.amount),
                 },
                 quantity: 1,
             }],
@@ -235,6 +284,7 @@ export const confirmLoadTestBooking = async (req, res) => {
     }
 
     try {
+        const startedAt = process.hrtime.bigint();
         const booking = await Booking.findById(req.body.bookingId);
         if (!booking) {
             return res.status(404).json({ success: false, message: 'Booking not found.' });
@@ -253,9 +303,60 @@ export const confirmLoadTestBooking = async (req, res) => {
             return res.status(409).json({ success: false, message: 'Reservation expired or conflicted.' });
         }
 
-        return res.json({ success: true, status: result.status });
+        return res.json({
+            success: true,
+            status: result.status,
+            timings: {
+                databaseTransactionLatencyMs: result.databaseTransactionLatencyMs || 0,
+                seatSyncLatencyMs: result.seatSyncLatencyMs || 0,
+                checkoutLatencyMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
+            },
+        });
     } catch (error) {
         logger.error({ error }, 'Load-test booking confirmation failed');
         return res.status(500).json({ success: false, message: 'Unable to confirm test booking.' });
+    }
+};
+
+export const simulateLoadTestWebhook = async (req, res) => {
+    if (!loadTestModeEnabled) {
+        return res.sendStatus(404);
+    }
+
+    const startedAt = process.hrtime.bigint();
+    const bookingId = req.body.bookingId;
+    if (!mongoose.isValidObjectId(bookingId)) {
+        return res.status(400).json({ success: false, message: 'A valid bookingId is required.' });
+    }
+
+    try {
+        const booking = await Booking.findById(bookingId);
+        if (!booking) {
+            return res.status(404).json({ success: false, message: 'Booking not found.' });
+        }
+
+        const result = await confirmPaidBooking({
+            bookingId: booking._id.toString(),
+            userId: booking.user,
+            showId: booking.show,
+            seatIds: booking.bookedSeats.map(String),
+            fencingToken: booking.fencingToken,
+            paymentIntentId: req.body.paymentIntentId || null,
+            refundOnConflict: false,
+        });
+
+        return res.json({
+            received: true,
+            success: result.status === 'confirmed',
+            status: result.status,
+            timings: {
+                webhookProcessingLatencyMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
+                databaseTransactionLatencyMs: result.databaseTransactionLatencyMs || 0,
+                seatSyncLatencyMs: result.seatSyncLatencyMs || 0,
+            },
+        });
+    } catch (error) {
+        logger.error({ error, bookingId }, 'Load-test webhook simulation failed');
+        return res.status(500).json({ success: false, message: 'Unable to process test webhook.' });
     }
 };

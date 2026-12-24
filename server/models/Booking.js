@@ -11,7 +11,13 @@ const bookingSchema = new mongoose.Schema({
     fencingToken:{type:String},
     holdExpiresAt:{type:Date},
     paymentLink:{type:String},
+    paymentIntentId:{type:String},
+    ledgerRevision:{type:Number,default:0,select:false},
 },{timestamps:true});
+
+bookingSchema.index({ show: 1, status: 1, isPaid: 1 });
+bookingSchema.index({ status: 1, holdExpiresAt: 1 });
+bookingSchema.index({ user: 1, show: 1, status: 1 });
 
 const Booking=mongoose.model("Booking",bookingSchema);
 

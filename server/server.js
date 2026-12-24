@@ -22,6 +22,7 @@ import { initializeSocket } from './socket/socket.js';
 import { requestLogger, logger } from './services/logger.js';
 import { getRedisClient, initializeRedis, closeRedis } from './services/redis.js';
 import { initializeSentry } from './monitoring/sentry.js';
+import { startRefundWorker } from './services/refundWorker.js';
 
 dotenv.config({ path: new URL('./.env', import.meta.url) });
 
@@ -35,6 +36,9 @@ app.set('trust proxy', 1);
 initializeSentry();
 await connectDB();
 await initializeRedis();
+const stopRefundWorker = isVercelRuntime || env.SKIP_DB_CONNECT || !env.ENABLE_REFUND_WORKER
+    ? async () => {}
+    : startRefundWorker();
 
 const apiLimiter = rateLimit({
   windowMs: env.RATE_LIMIT_WINDOW_MS,
@@ -123,6 +127,7 @@ const gracefulShutdown = async (signal) => {
     logger.info(`${signal} received. Closing HTTP server and database connection...`);
     httpServer.close(async () => {
         try {
+            await stopRefundWorker();
             await mongoose.connection.close();
             await closeRedis();
             logger.info('MongoDB and Redis connections closed.');
