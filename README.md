@@ -61,6 +61,10 @@ Use your existing server configuration and ensure these are present:
 - `CLIENT_URL` (for Stripe success/cancel redirects)
 - `REDIS_URL` (required for atomic seat reservations and Socket.IO scaling)
 
+### Vercel deployment
+
+Deploy the backend and frontend as separate Vercel projects. Set the backend project's Root Directory to `server`; Vercel detects the Express app from `server.js` and must preserve incoming paths such as `/api/show/all` (do not add a catch-all rewrite to `/server.js`). Set the frontend project's Root Directory to `client`, and configure `VITE_BASE_URL` to the backend deployment URL plus the client Clerk publishable key in its Vercel environment. Add the required server variables in the backend project's Vercel environment settings; local `.env` files are ignored and are not uploaded during deployment. Redeploy after changing environment variables.
+
 ## Installation
 
 Install dependencies separately:
