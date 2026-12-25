@@ -136,7 +136,7 @@ The k6 response callback treats expected 409 conflicts as non-failures. Oversell
 
 Paid bookings and successful refunds write balanced double-entry transactions in MongoDB transactions. When a paid booking conflicts with a seat reservation, the booking state change, payment journal entry, and durable refund intent are committed atomically. A leased worker processes intents with a stable Stripe idempotency key; a crash after Stripe accepts a refund safely retries the same key. Refund journal posting and outbox completion are atomic. Pending Stripe refunds remain tracked as submitted; failed refunds are retained for investigation. Amounts are integer USD cents and journal writes are idempotent. Administrators can read account totals at `GET /api/admin/ledger/balances`.
 
-Seat identifiers support one- or two-letter rows and 1-5 digit seat numbers, enabling large maps such as `A10000`.
+Show times entered by administrators are interpreted and displayed in UTC, independent of the server and browser timezones. Production bookings accept only the current seat layout (`A1`–`J9`); test mode allows broader seat identifiers for large-map load tests. Seat reservations last 31 minutes to cover Stripe Checkout's 30-minute expiration with a one-minute safety buffer.
 
 MongoDB owns its write-ahead logging, checkpointing, recovery, and write batching; this application does not maintain a second WAL or implement application-level group commit. API rate limiting provides overload rejection rather than an unbounded in-memory write queue.
 

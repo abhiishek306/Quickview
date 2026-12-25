@@ -4,7 +4,7 @@ import Show from '../models/Show.js';
 import { env } from '../configs/env.js';
 import { invalidateCacheByPrefix } from '../middleware/cache.js';
 
-const getScheduledShowTimes = (showsInput) => {
+export const getScheduledShowTimes = (showsInput) => {
     if (!Array.isArray(showsInput) || showsInput.length === 0) {
         return null;
     }
@@ -31,13 +31,13 @@ const getScheduledShowTimes = (showsInput) => {
             }
 
             const [hour, minute] = time.split(':').map(Number);
-            const showDateTime = new Date(year, month - 1, day, hour, minute);
+            const showDateTime = new Date(Date.UTC(year, month - 1, day, hour, minute));
             if (
-                showDateTime.getFullYear() !== year
-                || showDateTime.getMonth() !== month - 1
-                || showDateTime.getDate() !== day
-                || showDateTime.getHours() !== hour
-                || showDateTime.getMinutes() !== minute
+                showDateTime.getUTCFullYear() !== year
+                || showDateTime.getUTCMonth() !== month - 1
+                || showDateTime.getUTCDate() !== day
+                || showDateTime.getUTCHours() !== hour
+                || showDateTime.getUTCMinutes() !== minute
                 || showDateTime.getTime() <= now
                 || seenTimes.has(showDateTime.getTime())
             ) {

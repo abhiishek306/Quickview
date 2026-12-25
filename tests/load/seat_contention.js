@@ -14,7 +14,9 @@ const conflictResponses = new Counter('contention_409');
 const serverErrors = new Counter('contention_5xx');
 const unexpectedResponses = new Counter('contention_unexpected');
 const successfulCheckouts = new Counter('successful_checkouts');
-const seatIds = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'B1'];
+const allSeatIds = Array.from({ length: 10 }, (_, rowIndex) =>
+  Array.from({ length: 9 }, (_, seatIndex) => `${String.fromCharCode(65 + rowIndex)}${seatIndex + 1}`)
+).flat();
 
 export const options = {
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(50)', 'p(95)', 'p(99)'],
@@ -37,6 +39,8 @@ export default function () {
     return;
   }
 
+  const seatGroup = (__VU - 1) % (allSeatIds.length / 10);
+  const seatIds = allSeatIds.slice(seatGroup * 10, (seatGroup + 1) * 10);
   const headers = {
     'Content-Type': 'application/json',
     'x-load-test-run': 'true',

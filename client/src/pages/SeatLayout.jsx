@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import Loading from '../components/Loading';
 import { assets } from '../assets/assets';
@@ -75,7 +75,7 @@ const SeatLayout = () => {
     </div>
   </div>
  )
- const getOccupiedSeats=async()=>{
+ const getOccupiedSeats=useCallback(async()=>{
   try{
     const {data}=await axios.get(`/api/booking/seats/${selectedTime.showId}`)
     if(data.success){
@@ -89,7 +89,7 @@ const SeatLayout = () => {
   catch(error){
     console.log(error);
   }
-}
+},[axios,selectedTime?.showId])
    const bookTickets=async()=>{
     try{
       if(!user)return toast.error("Please sign in to book tickets");
@@ -127,7 +127,7 @@ const SeatLayout = () => {
       getOccupiedSeats()
       setSelectedSeats([])
     }
-  },[selectedTime])
+  },[selectedTime,getOccupiedSeats])
 
   useEffect(() => {
     const socket = io(socketBaseUrl, {
@@ -196,11 +196,19 @@ const SeatLayout = () => {
       });
     };
 
-    socket.emit('join:show', roomId);
+    const onConnect = () => {
+      socket.emit('join:show', roomId);
+      getOccupiedSeats();
+    };
+
     socket.on('seats:updated', onSeatsUpdated);
     socket.on('seats:locked', onSeatsLocked);
     socket.on('seats:released', onSeatsReleased);
     socket.on('seats:booked', onSeatsBooked);
+    socket.on('connect', onConnect);
+    if (socket.connected) {
+      socket.emit('join:show', roomId);
+    }
 
     return () => {
       socket.emit('leave:show', roomId);
@@ -208,8 +216,9 @@ const SeatLayout = () => {
       socket.off('seats:locked', onSeatsLocked);
       socket.off('seats:released', onSeatsReleased);
       socket.off('seats:booked', onSeatsBooked);
+      socket.off('connect', onConnect);
     };
-  }, [selectedTime?.showId,user?.id]);
+  }, [selectedTime?.showId,user?.id,getOccupiedSeats]);
 
   const mySeatLocks=Object.values(seatLocks).filter((lock)=>lock.userId===user?.id && lock.expiresAt>clockNow);
   const holdSeconds=Math.max(0,Math.ceil((Math.min(...mySeatLocks.map((lock)=>lock.expiresAt))-clockNow)/1000));

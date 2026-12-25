@@ -60,12 +60,16 @@ export const createBooking = async (req, res) => {
 
         const { showId, selectedSeats } = req.body;
         const maxSeats = loadTestModeEnabled ? 10 : 5;
+        const validSeatId = (seat) => typeof seat === 'string'
+            && (loadTestModeEnabled
+                ? /^[A-Z]{1,2}\d{1,5}$/.test(seat)
+                : /^[A-J][1-9]$/.test(seat));
         if (
             !mongoose.isValidObjectId(showId)
             || !Array.isArray(selectedSeats)
             || selectedSeats.length === 0
             || selectedSeats.length > maxSeats
-            || selectedSeats.some((seat) => typeof seat !== 'string' || !/^[A-Z]{1,2}\d{1,5}$/.test(seat))
+            || selectedSeats.some((seat) => !validSeatId(seat))
             || new Set(selectedSeats).size !== selectedSeats.length
         ) {
             return res.status(400).json({ success: false, message: 'A valid showId and unique seat IDs are required.' });
@@ -74,6 +78,9 @@ export const createBooking = async (req, res) => {
         const showData = await Show.findById(showId).populate('movie');
         if (!showData) {
             return res.status(404).json({ success: false, message: 'Show not found' });
+        }
+        if (showData.showDateTime.getTime() <= Date.now()) {
+            return res.status(410).json({ success: false, message: 'This show has already started.' });
         }
         if (!showData.movie?.title) {
             return res.status(400).json({ success: false, message: 'Movie details unavailable for this show.' });
@@ -117,10 +124,21 @@ export const createBooking = async (req, res) => {
             });
         }
 
-        const latestShow = await Show.findById(showId).select('occupiedSeats').lean();
+        const latestShow = await Show.findById(showId).select('occupiedSeats showDateTime').lean();
         if (!latestShow) {
             await releaseSeatLocks({ showId, seatIds: selectedSeats, userId, fencingToken: reservation.fencingToken });
             return res.status(404).json({ success: false, message: 'Show not found' });
+        }
+
+        if (latestShow.showDateTime.getTime() <= Date.now()) {
+            const releasedSeatIds = await releaseSeatLocks({
+                showId,
+                seatIds: selectedSeats,
+                userId,
+                fencingToken: reservation.fencingToken,
+            });
+            emitReleasedSeats(showId, releasedSeatIds);
+            return res.status(410).json({ success: false, message: 'This show has already started.' });
         }
 
         const newlyBooked = selectedSeats.filter((seat) => latestShow.occupiedSeats?.[seat]);

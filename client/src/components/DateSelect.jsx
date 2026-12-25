@@ -30,8 +30,8 @@ const DateSelect = ({dateTime,id}) => {
                     {
                         Object.keys(dateTime).map((date)=>(
                             <button onClick={()=>setSelected(date)} key={date} className={`flex flex-col items-center justify-center h-14 w-14 aspect-square rounded cursor-pointer ${selected ===date ? 'bg-primary text-white' : 'border border-primary/70'}`}>
-                            <span>{new Date(date).getDate()}</span>
-                            <span > {new Date(date).toLocaleString("en-US",{month:'short'})}</span>
+                            <span>{new Date(`${date}T00:00:00Z`).getUTCDate()}</span>
+                            <span > {new Date(`${date}T00:00:00Z`).toLocaleString("en-US",{month:'short',timeZone:'UTC'})}</span>
                             </button>
                    )) }
                 </span>

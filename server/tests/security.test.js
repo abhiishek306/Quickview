@@ -9,9 +9,10 @@ process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_placeholder';
 process.env.DEV_BOOKING_USER_ID = 'dev-user';
 
 const { createBooking } = await import('../controllers/bookingController.js');
-const { addShow } = await import('../controllers/showController.js');
+const { addShow, getScheduledShowTimes } = await import('../controllers/showController.js');
 const { getUserBookings } = await import('../controllers/userController.js');
 const { protectAdmin } = await import('../middleware/auth.js');
+const Show = (await import('../models/Show.js')).default;
 const { CHECKOUT_SESSION_TTL_SECONDS, DEFAULT_HOLD_TTL_MS } = await import('../services/seatLocks.js');
 
 const createResponse = () => ({
@@ -48,6 +49,43 @@ test('anonymous development requests cannot create bookings or read user booking
     assert.equal(userBookingsResponse.statusCode, 401);
 });
 
+test('production booking rejects seats outside the displayed layout', async () => {
+    const response = createResponse();
+    await createBooking({
+        auth: () => ({ userId: 'authenticated-user' }),
+        body: {
+            showId: '507f1f77bcf86cd799439011',
+            selectedSeats: ['ZZ99999'],
+        },
+    }, response);
+    assert.equal(response.statusCode, 400);
+});
+
+test('booking rejects a show that has already started', async () => {
+    const originalFindById = Show.findById;
+    Show.findById = () => ({
+        populate: async () => ({
+            showDateTime: new Date(Date.now() - 1000),
+            movie: { title: 'Past show' },
+            occupiedSeats: {},
+        }),
+    });
+
+    try {
+        const response = createResponse();
+        await createBooking({
+            auth: () => ({ userId: 'authenticated-user' }),
+            body: {
+                showId: '507f1f77bcf86cd799439011',
+                selectedSeats: ['A1'],
+            },
+        }, response);
+        assert.equal(response.statusCode, 410);
+    } finally {
+        Show.findById = originalFindById;
+    }
+});
+
 test('admin authorization rejects requests without an authenticated user', async () => {
     const response = createResponse();
     await protectAdmin({ auth: () => ({ userId: null }) }, response, () => {
@@ -68,6 +106,13 @@ test('show creation rejects invalid prices and calendar dates before database ac
         body: { movieId: 123, showsInput: [{ date: '2030-02-30', time: ['12:00'] }], showPrice: 10 },
     }, invalidDateResponse);
     assert.equal(invalidDateResponse.statusCode, 400);
+});
+
+test('admin show schedule values are interpreted as UTC', () => {
+    const [showDateTime] = getScheduledShowTimes([
+        { date: '2035-04-05', time: ['13:15'] },
+    ]);
+    assert.equal(showDateTime.toISOString(), '2035-04-05T13:15:00.000Z');
 });
 
 test('seat holds outlast the configured Stripe Checkout Session lifetime', () => {

@@ -498,7 +498,7 @@ const run = async () => {
       || 0;
     const failedRequests = summary.metrics.http_req_failed?.values?.passes || 0;
     const bookingCountMatchesSuccesses = runBookings.length === successfulRequestCount;
-    const requiredConfirmedCount = scenario === 'seat_contention' ? 10 : null;
+    const requiredConfirmedCount = scenario === 'seat_contention' ? 90 : null;
     const scenarioStateValid = scenario === 'normal_booking_traffic' || scenario === 'large_seat_map'
       ? runBookings.every((booking) => booking.status === 'PENDING' && !booking.isPaid)
       : scenario === 'payment_expiry_race'
@@ -526,7 +526,7 @@ const run = async () => {
       ['No unexpected HTTP responses', unexpectedCount === 0],
     ];
     if (requiredConfirmedCount !== null) {
-      checks.push(['Ten seats confirmed in contention run', confirmedSeats.length === requiredConfirmedCount]);
+      checks.push(['Ninety seats confirmed across contention groups', confirmedSeats.length === requiredConfirmedCount]);
     }
     if (scenario === 'large_seat_map') {
       checks.push([
