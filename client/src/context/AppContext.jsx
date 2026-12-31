@@ -30,6 +30,7 @@ const TMDB_GENRE_MAP = {
 const normalizeNowPlayingMovie = (movie) => ({
     _id: String(movie.id),
     id: movie.id,
+    isScheduled: false,
     title: movie.title,
     overview: movie.overview || "",
     poster_path: movie.poster_path,
@@ -106,7 +107,18 @@ export const AppProvider=({children})=>{
         }
     }
 
-    const allMovies = shows
+    const allMovies = (() => {
+        const movieMap = new Map(
+            shows.map((movie) => [String(movie._id), { ...movie, isScheduled: true }])
+        )
+        nowPlayingMovies.forEach((movie) => {
+            const movieId = String(movie._id || movie.id)
+            if (!movieMap.has(movieId)) {
+                movieMap.set(movieId, movie)
+            }
+        })
+        return Array.from(movieMap.values())
+    })()
 
           const fetchFavoriteMovies=async()=>{
             try{
