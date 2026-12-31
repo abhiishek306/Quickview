@@ -106,16 +106,7 @@ export const AppProvider=({children})=>{
         }
     }
 
-    const allMovies = (() => {
-        const movieMap = new Map()
-        ;[...shows, ...nowPlayingMovies].forEach((movie) => {
-            const movieId = String(movie._id || movie.id)
-            if (!movieMap.has(movieId)) {
-                movieMap.set(movieId, movie)
-            }
-        })
-        return Array.from(movieMap.values())
-    })()
+    const allMovies = shows
 
           const fetchFavoriteMovies=async()=>{
             try{

@@ -19,7 +19,10 @@ const Movies = () => {
     </div>
     </div>
   ) : (
-    <div className='flex flex-col items-center justify-center h-screen'><h1 className='text-3xl font-bold text-center'>No Movies Available</h1></div>
+    <div className='flex flex-col items-center justify-center h-screen px-6 text-center'>
+      <h1 className='text-3xl font-bold'>No Scheduled Movies Available</h1>
+      <p className='mt-3 max-w-md text-sm text-gray-400'>Add showtimes from the Admin panel to make movies available for booking.</p>
+    </div>
   )
 }
 
