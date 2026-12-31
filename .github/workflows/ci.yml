@@ -1,3 +1,4 @@
+# Builds and verifies the client and server.
 name: CI
 
 on:
