@@ -65,7 +65,7 @@ const MoviesDetails = () => {
     getShow()
   }, [id])
 
-  return show ? (
+  return show?.movie ? (
     <>
       <div className='px-6 md:px-16 lg:px-40 pt-30 md:pt-50'>
         <div className='flex flex-col md:flex-row gap-8 max-w-6xl mx-auto'>
@@ -182,6 +182,17 @@ const MoviesDetails = () => {
         </div>
       )}
     </>
+  ) : show ? (
+    <div className='flex min-h-[70vh] flex-col items-center justify-center px-6 text-center'>
+      <h1 className='text-2xl font-semibold'>Movie details unavailable</h1>
+      <button
+        type='button'
+        onClick={() => navigate('/movies')}
+        className='mt-6 rounded-md bg-primary px-8 py-3 text-sm font-medium text-white'
+      >
+        Back to Movies
+      </button>
+    </div>
   ) : (
     <div><Loading /></div>
   )

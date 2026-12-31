@@ -20,6 +20,7 @@ const SeatLayout = () => {
   const[clockNow,setClockNow]=useState(Date.now());
   const socketRef = useRef(null);
   const navigate=useNavigate();
+  const timings=show?.dateTime?.[date] || [];
   const socketBaseUrl = (import.meta.env.VITE_SOCKET_URL || import.meta.env.VITE_BASE_URL || window.location.origin).replace(/\/api\/?$/, '');
 
   const{axios,getToken,user}=useAppContext();
@@ -230,7 +231,9 @@ const SeatLayout = () => {
       <p className='text-lg font-semibold px-6'>Available Timings</p>
       {/* Seat Layout */}
       <div className='mt-5 space-y-1'>
-        {show.dateTime[date].map((item)=> ( <div key={item.time} onClick={()=>setSelectedTime(item)} className={`flex items-center gap-2 px-6 py-2 w-max rounded-r-md cursor-pointer transition ${selectedTime?.time===item.time ? " bg-primary text-white" : "hover:bg-primary/20"} `}>
+        {timings.length === 0 ? (
+          <p className='px-6 text-sm text-gray-400'>No showtimes available.</p>
+        ) : timings.map((item)=> ( <div key={item.time} onClick={()=>setSelectedTime(item)} className={`flex items-center gap-2 px-6 py-2 w-max rounded-r-md cursor-pointer transition ${selectedTime?.time===item.time ? " bg-primary text-white" : "hover:bg-primary/20"} `}>
           <ClockIcon className='w-4 h-4' />
           <p className='text-sm'>{ isoTimeFormat(item.time)}</p>
         </div>))}

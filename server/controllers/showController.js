@@ -191,7 +191,38 @@ export const getShow=async(req,res)=>{
             }
         }
 
-        const movieData = movie ? { ...movie.toObject(), trailerUrl } : null;
+            let movieData = movie ? { ...movie.toObject(), trailerUrl } : null;
+            if (!movieData) {
+                try {
+                    const [movieDetailsResponse, movieCreditsResponse] = await Promise.all([
+                        axios.get(`https://api.themoviedb.org/3/movie/${movieId}`, {
+                            headers: { Authorization: `Bearer ${env.TMDB_API_KEY}` }
+                        }),
+                        axios.get(`https://api.themoviedb.org/3/movie/${movieId}/credits`, {
+                            headers: { Authorization: `Bearer ${env.TMDB_API_KEY}` }
+                        }).catch(() => ({ data: { cast: [] } })),
+                    ]);
+
+                    const movieApiData = movieDetailsResponse.data;
+                    movieData = {
+                        _id: String(movieApiData.id),
+                        title: movieApiData.title,
+                        overview: movieApiData.overview,
+                        poster_path: movieApiData.poster_path,
+                        backdrop_path: movieApiData.backdrop_path,
+                        genres: movieApiData.genres,
+                        casts: movieCreditsResponse.data.cast || [],
+                        release_date: movieApiData.release_date,
+                        original_language: movieApiData.original_language,
+                        tagline: movieApiData.tagline || '',
+                        vote_average: movieApiData.vote_average,
+                        runtime: movieApiData.runtime,
+                        trailerUrl,
+                    };
+                } catch (error) {
+                    console.error(error);
+                }
+            }
         const dateTime={};
         shows.forEach(show=>{
             const date=show.showDateTime.toISOString().split("T")[0];
